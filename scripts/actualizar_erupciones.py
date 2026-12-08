@@ -6,12 +6,18 @@ y escribe data/erupciones.json para el mapa «Volcanes del mundo».
 Fuente: servicio WFS del GVP (capas E3WebApp_Eruptions1960 y Smithsonian_VOTW_Holocene_Volcanoes),
 los mismos datos que alimentan https://volcano.si.edu/gvp_currenteruptions.cfm
 
+Complementa con el reporte semanal Smithsonian/USGS (RSS), que se publica cada semana y trae
+la actividad más reciente: https://volcano.si.edu/news/WeeklyVolcanoRSS.xml
+
 Solo usa la biblioteca estándar de Python. Uso:  python3 scripts/actualizar_erupciones.py
 """
-import json, os, sys, time, urllib.parse, urllib.request
+import json, os, re, sys, time, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 WFS = "https://webservices.volcano.si.edu/geoserver/GVP-VOTW/ows"
+RSS = "https://volcano.si.edu/news/WeeklyVolcanoRSS.xml"
+MESES_EN = ["January","February","March","April","May","June","July","August","September","October","November","December"]
+MESES_ES = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"]
 OUT = os.path.join(os.path.dirname(__file__), "..", "data", "erupciones.json")
 
 PAISES = {
@@ -57,6 +63,37 @@ def wfs(layer, cql=None, props=None):
             last = e; time.sleep(5 * (intento + 1))
     raise SystemExit(f"No se pudo consultar el GVP ({layer}): {last}")
 
+def reporte_semanal():
+    """Lee el RSS del reporte semanal. Devuelve (periodo, {gvp: {'fin','inicio','nueva','lat','lon','nombre'}}).
+    Si falla, devuelve (None, {}) y el mapa se queda con los datos del WFS."""
+    try:
+        req = urllib.request.Request(RSS, headers={"User-Agent": "mapa-volcanes (eduardoluis.blog)"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            xml = r.read().decode("latin-1")
+    except Exception as e:
+        print(f"Aviso: no se pudo leer el reporte semanal ({e})")
+        return None, {}
+    fechas = r"(\d{1,2})(?: (%s))?(?: (\d{4}))?" % "|".join(MESES_EN)
+    out, periodo = {}, None
+    for it in re.findall(r"<item>(.*?)</item>", xml, re.S):
+        t = re.search(r"<title>(.*?)</title>", it, re.S)
+        g = re.search(r"#vn_(\d+)", it)
+        if not t or not g: continue
+        titulo = t.group(1)
+        m = re.match(r"(.+?) \((.+?)\) - Report for (.+?) - (.+)$", titulo.strip())
+        if not m or "Eruptive" not in m.group(4): continue      # solo actividad eruptiva, no «unrest»
+        rango = m.group(3)
+        partes = re.findall(r"(\d{1,2})(?: (%s))?(?: (\d{4}))?" % "|".join(MESES_EN), rango)
+        if len(partes) < 2: continue
+        (d1, m1, y1), (d2, m2, y2) = partes[0], partes[-1]
+        m1 = m1 or m2; y2 = int(y2); y1 = int(y1) if y1 else (y2 - 1 if MESES_EN.index(m1) > MESES_EN.index(m2) else y2)
+        ini = f"{y1}-{MESES_EN.index(m1)+1:02d}-{int(d1):02d}"; fin = f"{y2}-{MESES_EN.index(m2)+1:02d}-{int(d2):02d}"
+        periodo = periodo or {"inicio": ini, "fin": fin}
+        pt = re.search(r"<georss:point>\s*([-\d.]+)\s+([-\d.]+)", it)
+        out[int(g.group(1))] = {"fin": fin, "inicio_reporte": ini, "nueva": m.group(4).startswith("New"),
+                               "nombre": m.group(1), "lat": float(pt.group(1)) if pt else None, "lon": float(pt.group(2)) if pt else None}
+    return periodo, out
+
 def fecha(s):
     """'20261115' -> '2026-11-15'; '20260900' -> '2026-09'; vacío -> None"""
     s = (s or "").strip()
@@ -88,7 +125,9 @@ def main():
     erup = wfs("GVP-VOTW:E3WebApp_Eruptions1960", "ContinuingEruption='True'")
     if len(erup) < 5:
         raise SystemExit(f"Respuesta sospechosa del GVP: solo {len(erup)} erupciones en curso")
-    nums = sorted({e["VolcanoNumber"] for e in erup})
+    periodo, semana = reporte_semanal()
+    print(f"Reporte semanal: {len(semana)} volcanes con actividad eruptiva ({periodo})")
+    nums = sorted({e["VolcanoNumber"] for e in erup} | set(semana))
     info = {}
     for i in range(0, len(nums), 60):
         lote = nums[i:i + 60]
@@ -113,11 +152,28 @@ def main():
             "ultima_actividad": fecha(e.get("EndDate")),
             "iev": e.get("ExplosivityIndexMax"),
         })
+    # actualiza con el reporte semanal: última actividad más reciente y erupciones nuevas
+    vistos = {x["gvp"]: x for x in salida}
+    for vn, r in semana.items():
+        if vn in vistos:
+            x = vistos[vn]
+            if (x["ultima_actividad"] or "") < r["fin"]: x["ultima_actividad"] = r["fin"]
+        elif r["nueva"]:
+            v = info.get(vn, {})
+            x = {"gvp": vn, "nombre": nombre(v.get("Volcano_Name") or r["nombre"]), "pais": pais(v.get("Country")),
+                 "tipo": TIPOS.get(v.get("Primary_Volcano_Type"), v.get("Primary_Volcano_Type") or "—"),
+                 "pais_en": pais_en(v.get("Country")), "tipo_en": tipo_en(v.get("Primary_Volcano_Type")),
+                 "altitud": v.get("Elevation"), "lat": v.get("Latitude", r["lat"]), "lon": v.get("Longitude", r["lon"]),
+                 "inicio": None, "ultima_actividad": r["fin"], "iev": None, "nueva": True}
+            if x["lat"] is not None and x["lon"] is not None:
+                salida.append(x); vistos[vn] = x
     salida.sort(key=lambda x: (x["ultima_actividad"] or "", x["inicio"] or ""), reverse=True)
     datos = {
         "fuente": "Global Volcanism Program, Smithsonian Institution",
         "fuente_url": "https://volcano.si.edu/gvp_currenteruptions.cfm",
         "consultado": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "reporte_semanal": periodo,
+        "reporte_url": "https://volcano.si.edu/reports_weekly.cfm",
         "total": len(salida),
         "erupciones": salida,
     }
