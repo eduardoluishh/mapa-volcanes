@@ -5,5 +5,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          for u in https://volcano.si.edu/news/WeeklyVolcanoRSS.xml https://volcano.si.edu/reports_weekly.cfm https://volcano.si.edu/gvp_currenteruptions.cfm; do
-            echo "=== $u"; curl -sSL -A "mapa-volcanes (eduardoluis.blog)" -o out.txt -w "HTTP %{http_code} %{size_download}B\n" "$u" || true; head -c 2500 out.txt; echo; done
+          curl -sSL -A "mapa-volcanes (eduardoluis.blog)" -o rss.xml https://volcano.si.edu/news/WeeklyVolcanoRSS.xml
+          python3 - <<'P'
+          import re
+          s=open('rss.xml',encoding='latin-1').read()
+          items=re.findall(r'<item>(.*?)</item>',s,re.S)
+          print('items',len(items))
+          for it in items[:40]:
+              t=re.sub(r'<description>.*?</description>','<description/>',it,flags=re.S)
+              print(re.sub(r'\s+',' ',t)[:400])
+          P
