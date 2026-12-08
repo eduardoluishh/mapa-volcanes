@@ -125,6 +125,8 @@ def main():
     with open(OUT, "w", encoding="utf-8") as fh:
         json.dump(datos, fh, ensure_ascii=False, indent=1)
     print(f"Listo: {len(salida)} erupciones en curso -> {os.path.normpath(OUT)}")
+    for e in salida[:8]:
+        print(f"  {e['ultima_actividad']}  desde {e['inicio']}  {e['nombre']} ({e['pais']})")
 
 if __name__ == "__main__":
     main()
