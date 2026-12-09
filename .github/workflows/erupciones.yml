@@ -31,6 +31,16 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: .
+  # Evita que GitHub pause la tarea programada tras 60 días sin cambios en el repositorio.
+  mantener-activo:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/erupciones.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
   deploy:
     needs: build
     runs-on: ubuntu-latest
